@@ -57,6 +57,9 @@ from python_utils.push_module import (
     initialize as _init_push,
 )
 
+# -- error_loop_detector --
+from python_utils.error_loop_detector import ErrorLoopDetector
+
 
 # ---------------------------------------------------------------------------
 # AppGuard — ordered init / shutdown + signal handling
