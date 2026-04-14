@@ -13,8 +13,8 @@ Usage:
     log_to_db("Background sync done")
 """
 
-import inspect
 import queue
+import sys
 import threading
 import atexit
 import time
@@ -267,8 +267,7 @@ class LogManager:
             return
 
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-        stack = inspect.stack()
-        calling_function = stack[2].function
+        calling_function = sys._getframe(2).f_code.co_name
 
         colors = {
             "error": Fore.RED,
@@ -377,8 +376,7 @@ def log_to_db(
         return
 
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-    stack = inspect.stack()
-    calling_function = stack[1].function
+    calling_function = sys._getframe(1).f_code.co_name
 
     _log_manager.log_to_db(timestamp, level, calling_function, message)
 
