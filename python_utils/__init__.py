@@ -23,6 +23,7 @@ Usage:
 
 import signal
 import sys
+from pathlib import Path
 
 # -- config_module --
 from python_utils.config_module import Config, set_app_required_keys
@@ -31,6 +32,7 @@ from python_utils.config_module import Config, set_app_required_keys
 from python_utils.db_module import (
     execute,
     execute_non_query,
+    run_migrations,
     shutdown as shutdown_db,
     initialize as _init_db,
 )
@@ -64,21 +66,29 @@ class AppGuard:
     """
     Orchestrates subsystem startup and graceful shutdown.
 
-    Init order:  Config -> DB -> Logging -> Push
+    Init order:  Config -> DB -> Library Migrations -> App Migrations
+                 -> Logging -> Push
     Shutdown order:  Logger -> Push worker -> DB
 
     Mirrors the Rust AppGuard struct.
     """
 
     _instance: "AppGuard | None" = None
+    _LIB_MIGRATIONS_PREFIX = "_lib/"
 
     def __init__(self):
         self._shutdown_called = False
 
     @classmethod
-    def init(cls) -> "AppGuard":
+    def init(cls, app_migrations_dir: str | None = None) -> "AppGuard":
         """
         Bring up all subsystems in order and install signal handlers.
+
+        Args:
+            app_migrations_dir: Optional path to the consuming application's
+                                migrations directory.  If provided, app
+                                migrations run after the library's internal
+                                migrations.
 
         Returns the AppGuard instance (also usable as a context manager).
         """
@@ -94,10 +104,18 @@ class AppGuard:
         # 2. Database
         _init_db()
 
-        # 3. Logging (depends on DB)
+        # 3. Library migrations (logs + push tables)
+        _lib_migrations = str(Path(__file__).parent / "migrations")
+        run_migrations(_lib_migrations, prefix=cls._LIB_MIGRATIONS_PREFIX)
+
+        # 4. App migrations (if provided)
+        if app_migrations_dir is not None:
+            run_migrations(app_migrations_dir)
+
+        # 5. Logging (depends on DB — tables guaranteed by migrations)
         _init_log()
 
-        # 4. Push notifications (depends on DB + Config)
+        # 6. Push notifications (depends on DB + Config)
         _init_push()
 
         # Install signal handlers for clean shutdown

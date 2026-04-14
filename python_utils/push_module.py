@@ -231,30 +231,9 @@ def _push_worker() -> None:
 # Init / shutdown
 # ---------------------------------------------------------------------------
 
-def _init_db() -> None:
-    """Create the push table if it doesn't exist."""
-    try:
-        execute_non_query(
-            """
-            CREATE TABLE IF NOT EXISTS push (
-                timestamp TEXT NOT NULL,
-                token TEXT NOT NULL,
-                user TEXT NOT NULL,
-                ttl TEXT NOT NULL,
-                message TEXT NOT NULL,
-                title TEXT NOT NULL,
-                failed TEXT NOT NULL
-            )
-            """
-        )
-    except Exception as e:
-        log(f"Failed to initialize the push table: {e}", level="error")
-
-
 def initialize() -> None:
-    """Set up the database table and start the background push worker."""
+    """Start the background push worker. Table creation is handled by migrations."""
     global _worker_thread
-    _init_db()
     _worker_thread = threading.Thread(target=_push_worker, daemon=True)
     _worker_thread.start()
     log("Push worker initialized.", level="debug")

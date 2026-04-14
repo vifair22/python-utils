@@ -2,8 +2,9 @@
 db_module.py
 
 A thread-safe SQLite database manager that serializes all operations on a
-dedicated worker thread.  Mirrors the Rust implementation's API while
-preserving the Python version's active-task tracking and graceful shutdown.
+dedicated worker thread.  Includes a migration runner with savepoint-per-
+migration rollback, SHA256 checksumming, and two-tier support (library
+migrations internal to python-utils + app-level migrations).
 
 Usage:
     from python_utils.db_module import execute, execute_non_query, shutdown
@@ -13,6 +14,7 @@ Usage:
     shutdown()
 """
 
+import hashlib
 import sqlite3
 import sys
 import threading
@@ -109,6 +111,141 @@ class DbManager:
         if success:
             return result
         raise result
+
+    def run_migrations(self, migrations_dir: str, prefix: str = "") -> None:
+        """
+        Apply pending SQL migrations from a directory.
+
+        Each migration file is named NNN_description.sql and applied in lexical
+        order.  Already-applied migrations are verified by SHA256 checksum; a
+        mismatch aborts startup.
+
+        Execution model:
+          1. BEGIN outer transaction
+          2. For each unapplied migration:
+             a. SAVEPOINT migration_NNN
+             b. Execute SQL
+             c. Record in system_migrations (filename, checksum)
+             d. RELEASE SAVEPOINT
+             e. On failure: ROLLBACK TO SAVEPOINT → ROLLBACK outer → abort
+          3. COMMIT after all migrations succeed
+
+        Args:
+            migrations_dir: Path to the directory containing .sql files.
+            prefix: Optional namespace prefix for filenames in the tracking
+                    table (e.g. "_lib/" for library-internal migrations).
+        """
+        def _run(conn: sqlite3.Connection, migrations_dir: str, prefix: str):
+            mig_path = Path(migrations_dir)
+            if not mig_path.is_dir():
+                return
+
+            # Collect and sort migration files
+            files = sorted(
+                f for f in mig_path.iterdir()
+                if f.is_file() and f.suffix == ".sql"
+            )
+            if not files:
+                return
+
+            # Ensure tracking table exists (outside the migration transaction)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS system_migrations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+            """)
+            conn.commit()
+
+            # Load already-applied migrations
+            cursor = conn.execute(
+                "SELECT filename, checksum FROM system_migrations ORDER BY filename"
+            )
+            applied = {row[0]: row[1] for row in cursor.fetchall()}
+            cursor.close()
+
+            # Determine if this is a bootstrap scenario: app tables exist but
+            # no system_migrations records for this prefix yet
+            prefix_applied = {k: v for k, v in applied.items() if k.startswith(prefix)}
+            has_existing_tables = False
+            if not prefix_applied and prefix == "":
+                # Check if any user tables exist (beyond internal/tracking tables)
+                cursor = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT IN ('system_migrations', 'sqlite_sequence')"
+                )
+                has_existing_tables = len(cursor.fetchall()) > 0
+                cursor.close()
+
+            # Begin the migration batch
+            conn.execute("BEGIN")
+            try:
+                for f in files:
+                    content = f.read_text(encoding="utf-8")
+                    checksum = hashlib.sha256(content.encode("utf-8")).hexdigest()
+                    tracked_name = f"{prefix}{f.name}"
+
+                    existing_checksum = applied.get(tracked_name)
+                    if existing_checksum is not None:
+                        if existing_checksum != checksum:
+                            raise RuntimeError(
+                                f"Migration checksum mismatch for {tracked_name}. "
+                                f"Expected {existing_checksum}, got {checksum}."
+                            )
+                        continue  # Already applied, checksum matches
+
+                    # Bootstrap: if this is the baseline migration (first file)
+                    # and tables already exist, record it without executing
+                    is_baseline = (f == files[0] and has_existing_tables
+                                   and not prefix_applied)
+                    savepoint_name = f"migration_{f.stem}"
+
+                    conn.execute(f"SAVEPOINT {savepoint_name}")
+                    try:
+                        if is_baseline:
+                            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                            print(
+                                f"{ts} - Migration: bootstrapping {tracked_name} "
+                                f"(tables already exist)"
+                            )
+                        else:
+                            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                            print(f"{ts} - Migration: applying {tracked_name}")
+                            # Execute statements individually to preserve
+                            # the active transaction — executescript() would
+                            # implicitly COMMIT and break our savepoints
+                            for statement in content.split(";"):
+                                stmt = statement.strip()
+                                if stmt and not stmt.startswith("--"):
+                                    conn.execute(stmt)
+
+                        conn.execute(
+                            "INSERT INTO system_migrations (filename, checksum) "
+                            "VALUES (?, ?)",
+                            (tracked_name, checksum),
+                        )
+                        conn.execute(f"RELEASE SAVEPOINT {savepoint_name}")
+                    except Exception as e:
+                        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                        print(
+                            f"{ts} - Migration FAILED: {tracked_name}: {e}"
+                        )
+                        conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint_name}")
+                        raise RuntimeError(
+                            f"Migration {tracked_name} failed: {e}"
+                        ) from e
+
+                conn.execute("COMMIT")
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass  # Already rolled back by savepoint handler
+                raise
+
+        self.submit_task(_run, migrations_dir, prefix)
 
     def shutdown(self):
         """Shutdown with delay to allow other services to finish."""
@@ -230,6 +367,17 @@ def execute_non_query(query: str, params: tuple = ()) -> int:
         return rowcount
 
     return _get_manager().submit_task(_execute_non_query, query, params)
+
+
+def run_migrations(migrations_dir: str, prefix: str = "") -> None:
+    """
+    Apply pending migrations from the given directory.
+
+    Args:
+        migrations_dir: Path to the directory containing .sql files.
+        prefix: Namespace prefix for tracking (e.g. "_lib/" for internal).
+    """
+    _get_manager().run_migrations(migrations_dir, prefix)
 
 
 def shutdown() -> None:

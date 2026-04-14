@@ -130,12 +130,10 @@ class LogManager:
     # ------------------------------------------------------------------
 
     def initialize(self) -> None:
-        """Create the logs table and start worker threads."""
+        """Start worker threads. Table creation is handled by migrations."""
         if self._initialized:
             return
         self._initialized = True
-
-        self._init_db()
 
         self.log_worker_thread = threading.Thread(
             target=self._db_log_worker, daemon=True
@@ -145,25 +143,6 @@ class LogManager:
         )
         self.log_worker_thread.start()
         self.log_cleanup_thread.start()
-
-    def _init_db(self) -> None:
-        """Ensure the SQLite logs table exists."""
-        from python_utils.db_module import execute_non_query
-
-        try:
-            execute_non_query(
-                """
-                CREATE TABLE IF NOT EXISTS logs (
-                    timestamp TEXT NOT NULL,
-                    level TEXT NOT NULL,
-                    calling_function TEXT NOT NULL,
-                    message TEXT NOT NULL
-                )
-                """
-            )
-        except Exception as e:
-            ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
-            print(f"{ts} - Failed to initialize the logs table: {e}")
 
     # ------------------------------------------------------------------
     # DB log worker
