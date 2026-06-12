@@ -214,11 +214,17 @@ class DbManager:
                             ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
                             print(f"{ts} - Migration: applying {tracked_name}")
                             # Execute statements individually to preserve
-                            # the active transaction — executescript() would
-                            # implicitly COMMIT and break our savepoints
+                            # the active transaction -- executescript() would
+                            # implicitly COMMIT and break our savepoints. Strip
+                            # full-line comments from each chunk first, so a
+                            # statement preceded by a comment line still runs
+                            # (otherwise the whole chunk is skipped as a comment).
                             for statement in content.split(";"):
-                                stmt = statement.strip()
-                                if stmt and not stmt.startswith("--"):
+                                stmt = "\n".join(
+                                    ln for ln in statement.splitlines()
+                                    if not ln.strip().startswith("--")
+                                ).strip()
+                                if stmt:
                                     conn.execute(stmt)
 
                         conn.execute(

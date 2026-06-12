@@ -103,6 +103,25 @@ class TestHappyPath:
         assert "001_core.sql" not in applied
 
 
+class TestComments:
+    def test_statement_preceded_by_comment_runs(self, db_env):
+        """A CREATE preceded by a full-line comment must still execute (the runner
+        splits on ';', so the comment shares the chunk with the statement)."""
+        manager, mig_dir, db_path = db_env
+        _write_migration(mig_dir, "001_commented.sql", """\
+            -- core tables for the app
+            CREATE TABLE logs (id INTEGER PRIMARY KEY, message TEXT);
+
+            -- a second table
+            CREATE TABLE push (id INTEGER PRIMARY KEY);
+        """)
+
+        manager.run_migrations(str(mig_dir))
+
+        assert _table_exists(db_path, "logs")
+        assert _table_exists(db_path, "push")
+
+
 class TestIdempotent:
     def test_rerun_is_noop(self, db_env):
         manager, mig_dir, db_path = db_env
