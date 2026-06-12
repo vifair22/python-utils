@@ -3,7 +3,3 @@ main:
     - log_level
   database:
     - db_name
-Pushover:
-  notifications:
-    - token
-    - user

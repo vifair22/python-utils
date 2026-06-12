@@ -295,6 +295,13 @@ class LogManager:
 
         self.shutdown_called = True
 
+        # If the logger was never initialized, no worker thread exists to drain the
+        # queue. A log() call before initialize() leaves a record sitting in the
+        # queue; without this guard the drain loop below would spin forever. Nothing
+        # was started, so nothing needs stopping.
+        if not self._initialized:
+            return
+
         # Wait for other services to finish
         time.sleep(self.shutdown_delay)
 

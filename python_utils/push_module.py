@@ -166,6 +166,28 @@ def _send_push_with_retry(push_data: dict) -> tuple[bool, bool]:
 _stop_event = threading.Event()
 _worker_thread: threading.Thread | None = None
 
+# Whether push is active. Set by initialize() from the enable flag + creds.
+# Off until initialized, so a stray push() before init is a safe no-op.
+_push_enabled = False
+
+
+def _pushover_creds() -> tuple[str | None, str | None]:
+    """Return (token, user) from config, or (None, None) when unconfigured.
+
+    Pushover is optional: a missing Pushover section, or empty token/user, yields
+    (None, None) rather than an error, so consumers can call push() unconditionally.
+    """
+    from python_utils.config_module import Config
+
+    po = Config.get().get_subsection("Pushover", "notifications")
+    if not po:
+        return (None, None)
+    token = po.get("token") or None
+    user = po.get("user") or None
+    if not token or not user:
+        return (None, None)
+    return (token, user)
+
 
 def _push_worker() -> None:
     """
@@ -231,9 +253,32 @@ def _push_worker() -> None:
 # Init / shutdown
 # ---------------------------------------------------------------------------
 
-def initialize() -> None:
-    """Start the background push worker. Table creation is handled by migrations."""
-    global _worker_thread
+def initialize(enable: bool | None = None) -> None:
+    """Start the background push worker if push is enabled.
+
+    Pushover is optional. `enable` controls the worker, mirroring c-utils'
+    enable_pushover contract:
+        None  - auto: start iff Pushover creds are configured (default)
+        True  - on, but still only if creds are configured
+        False - force off regardless of creds
+
+    When disabled, push()/PushBuilder.send() become safe no-ops. Table creation
+    is handled by migrations.
+    """
+    global _worker_thread, _push_enabled
+    token, user = _pushover_creds()
+    has_creds = bool(token and user)
+
+    if enable is False:
+        _push_enabled = False
+    else:  # None (auto) or True both require creds to actually run
+        _push_enabled = has_creds
+
+    if not _push_enabled:
+        reason = "no Pushover config" if not has_creds else "disabled by config"
+        log(f"Push disabled: {reason}.", level="debug")
+        return
+
     _worker_thread = threading.Thread(target=_push_worker, daemon=True)
     _worker_thread.start()
     log("Push worker initialized.", level="debug")
@@ -275,13 +320,19 @@ def push(
         timestamp:  Unix epoch (defaults to now).
         user_token: Override the default Pushover user key.
         ttl:        Time-to-live in seconds (default 86400 = 24h).
-    """
-    from python_utils.config_module import Config
 
-    cfg = Config.get()
-    po = cfg.get_subsection("Pushover", "notifications")
-    token = po["token"]
-    user_id = user_token or po["user"]
+    Safe no-op when push is disabled or Pushover is unconfigured.
+    """
+    if not _push_enabled:
+        log("Push requested but Pushover is disabled; dropping.", level="debug")
+        return
+
+    token, user = _pushover_creds()
+    if not token or not user:
+        log("Push requested but Pushover is not configured; dropping.", level="debug")
+        return
+
+    user_id = user_token or user
     ts = timestamp or int(time.time())
 
     chunks = _split_message(message)
@@ -311,16 +362,13 @@ class PushBuilder:
     """
 
     def __init__(self, title: str, message: str):
-        from python_utils.config_module import Config
-
-        cfg = Config.get()
-        po = cfg.get_subsection("Pushover", "notifications")
+        token, user = _pushover_creds()
 
         self._title = title
         self._message = message
         self._timestamp: int = int(time.time())
-        self._token: str = po["token"]
-        self._user: str = po["user"]
+        self._token: str = token or ""
+        self._user: str = user or ""
         self._ttl: int = 86400
 
     def ttl(self, ttl: int) -> "PushBuilder":
@@ -344,7 +392,17 @@ class PushBuilder:
         return self
 
     def send(self) -> None:
-        """Finalize and enqueue the push (with splitting)."""
+        """Finalize and enqueue the push (with splitting).
+
+        Safe no-op when push is disabled or Pushover is unconfigured.
+        """
+        if not _push_enabled:
+            log("Push requested but Pushover is disabled; dropping.", level="debug")
+            return
+        if not self._token or not self._user:
+            log("Push requested but Pushover is not configured; dropping.", level="debug")
+            return
+
         chunks = _split_message(self._message)
         total = len(chunks)
 

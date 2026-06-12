@@ -83,7 +83,11 @@ class AppGuard:
         self._shutdown_called = False
 
     @classmethod
-    def init(cls, app_migrations_dir: str | None = None) -> "AppGuard":
+    def init(
+        cls,
+        app_migrations_dir: str | None = None,
+        enable_pushover: bool | None = None,
+    ) -> "AppGuard":
         """
         Bring up all subsystems in order and install signal handlers.
 
@@ -92,6 +96,11 @@ class AppGuard:
                                 migrations directory.  If provided, app
                                 migrations run after the library's internal
                                 migrations.
+            enable_pushover:    Push notification control. None (default) starts
+                                the push worker iff Pushover creds are configured;
+                                True does the same; False forces push off. Either
+                                way push() stays a safe no-op when not running, so
+                                Pushover is fully optional.
 
         Returns the AppGuard instance (also usable as a context manager).
         """
@@ -118,8 +127,8 @@ class AppGuard:
         # 5. Logging (depends on DB — tables guaranteed by migrations)
         _init_log()
 
-        # 6. Push notifications (depends on DB + Config)
-        _init_push()
+        # 6. Push notifications (depends on DB + Config; optional)
+        _init_push(enable=enable_pushover)
 
         # Install signal handlers for clean shutdown
         guard._install_signal_handlers()
